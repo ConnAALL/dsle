@@ -98,6 +98,7 @@ class X11Input:
             ) from exc
         self._closed = False
         self._lock = threading.RLock()
+        self._held: ActionSpec | None = None
 
     def close(self) -> None:
         """Close the X11 connection; repeated calls are harmless."""
@@ -105,6 +106,8 @@ class X11Input:
         with self._lock:
             if self._closed:
                 return
+            with suppress(Exception):
+                self.release_held()
             self._connection.close()
             self._closed = True
 
@@ -220,8 +223,26 @@ class X11Input:
     def _button_event(self, event_type: int, button: int) -> None:
         self._xtest.fake_input(self._connection, event_type, button)
 
-    def perform(self, spec: ActionSpec, hold_s: float) -> None:
-        """Hold all keys and the optional mouse button as one atomic action."""
+    def release_held(self) -> None:
+        """Release the action a ``keep=True`` call left down, if any."""
+
+        with self._lock:
+            held, self._held = self._held, None
+            if held is None or self._closed:
+                return
+            if held.mouse is not None:
+                self._button_event(self._X.ButtonRelease, {"left": 1, "right": 3}[held.mouse])
+            for key in reversed(held.keys):
+                self._key_event(self._X.KeyRelease, key)
+            self._connection.sync()
+
+    def perform(self, spec: ActionSpec, hold_s: float, *, keep: bool = False) -> None:
+        """Hold all keys and the optional mouse button as one atomic action.
+
+        With ``keep`` the inputs stay down when the call returns. A following
+        ``keep`` call with the same action sends no new press, so the game
+        sees one unbroken hold. Any other call releases them first.
+        """
 
         duration = float(hold_s)
         if duration < 0:
@@ -231,6 +252,13 @@ class X11Input:
         button_pressed = False
         with self._lock:
             self._require_open()
+            if self._held is not None:
+                if keep and self._held == spec:
+                    if duration > 0:
+                        time.sleep(duration)
+                    return
+                self.release_held()
+            kept = False
             try:
                 for key in spec.keys:
                     self._key_event(self._X.KeyPress, key)
@@ -241,6 +269,7 @@ class X11Input:
                 self._connection.sync()
                 if duration > 0:
                     time.sleep(duration)
+                kept = keep
             except Exception as exc:
                 if isinstance(exc, (ValueError, RuntimeCommunicationError)):
                     raise
@@ -248,12 +277,15 @@ class X11Input:
                     f"Could not inject action {spec.name!r} on {self.display}: {exc}"
                 ) from exc
             finally:
-                if button_pressed and button is not None:
-                    self._button_event(self._X.ButtonRelease, button)
-                for key in reversed(pressed):
-                    self._key_event(self._X.KeyRelease, key)
-                if button_pressed or pressed:
-                    self._connection.sync()
+                if kept:
+                    self._held = spec
+                else:
+                    if button_pressed and button is not None:
+                        self._button_event(self._X.ButtonRelease, button)
+                    for key in reversed(pressed):
+                        self._key_event(self._X.KeyRelease, key)
+                    if button_pressed or pressed:
+                        self._connection.sync()
 
     def tap_key(self, key: str, hold_s: float = 0.05) -> None:
         """Tap one key."""

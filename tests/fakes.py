@@ -67,6 +67,8 @@ class ScriptedBackend(GameBackend):
         )
         self.finish_error = finish_error
         self.actions: list[tuple[object, float]] = []
+        self.kept: list[bool] = []
+        self.releases = 0
         self.resets: list[tuple[str, str]] = []
         self.outcomes: list[EpisodeOutcome] = []
         self.health_writes: list[tuple[object, ...]] = []
@@ -82,8 +84,12 @@ class ScriptedBackend(GameBackend):
         self._written_state = None
         return self._observation(self.initial)
 
-    def perform(self, action, hold_s: float) -> None:
+    def perform(self, action, hold_s: float, *, keep: bool = False) -> None:
         self.actions.append((action, hold_s))
+        self.kept.append(keep)
+
+    def release_held(self) -> None:
+        self.releases += 1
 
     def observe(self, boss: BossConfig) -> RuntimeObservation:
         item = self.states.popleft() if self.states else self._written_state or self.initial
