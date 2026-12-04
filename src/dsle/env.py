@@ -173,7 +173,8 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
             raise ValueError("render_mode must be None or 'rgb_array'")
         self.boss.save_state(self.difficulty)  # validate before allocating a backend
 
-        self.action_space: spaces.Discrete = spaces.Discrete(len(ACTION_SPECS))
+        # gymnasium 1.4 types Discrete as a space of numpy integers; actions here are plain ints.
+        self.action_space: spaces.Discrete = spaces.Discrete(len(ACTION_SPECS))  # type: ignore[assignment]
         if obs_mode == "grayscale":
             self.observation_space = spaces.Box(
                 0, 255, (1, self.frame_height, self.frame_width), np.uint8

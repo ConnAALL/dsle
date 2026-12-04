@@ -1148,8 +1148,9 @@ class ManagedDarkSoulsEnv(gym.Wrapper[np.ndarray, int, np.ndarray, int]):
     def __enter__(self) -> ManagedDarkSoulsEnv:
         return self
 
-    def __exit__(self, _exc_type: object, _exc: object, _traceback: object) -> None:
+    def __exit__(self, *_args: object) -> bool:
         self.close()
+        return False
 
 
 class ManagedVectorEnv(VectorWrapper):
