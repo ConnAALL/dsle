@@ -18,7 +18,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import gymnasium as gym
 import numpy as np
@@ -1148,7 +1148,7 @@ class ManagedDarkSoulsEnv(gym.Wrapper[np.ndarray, int, np.ndarray, int]):
     def __enter__(self) -> ManagedDarkSoulsEnv:
         return self
 
-    def __exit__(self, *_args: object) -> bool:
+    def __exit__(self, *_args: object) -> Literal[False]:
         self.close()
         return False
 
