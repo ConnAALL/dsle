@@ -21,8 +21,17 @@ class GameBackend(ABC):
         """Load a scenario and return the first policy observation."""
 
     @abstractmethod
-    def perform(self, action: ActionSpec, hold_s: float) -> None:
-        """Inject one action and block until its configured hold completes."""
+    def perform(self, action: ActionSpec, hold_s: float, *, keep: bool = False) -> None:
+        """Inject one action and block until its configured hold completes.
+
+        The environment passes ``keep=True`` for actions named in its
+        ``hold_actions`` option. With ``keep`` the backend leaves the inputs
+        down on return, sends no new press while the same kept action repeats,
+        and releases them before any other input.
+        """
+
+    def release_held(self) -> None:  # noqa: B027 - optional hook, nothing to do by default
+        """Release inputs left down by a kept action. Backends that never keep need nothing."""
 
     @abstractmethod
     def observe(self, boss: BossConfig) -> RuntimeObservation:

@@ -228,12 +228,23 @@ Extra keyword arguments configure the authoritative `DarkSoulsEnv`:
 | `max_steps` | boss default | Maximum real transitions before a `max_steps` truncation. |
 | `auto_lock_on` | `True` | Repairs lock-on when the runtime can confirm that it was lost. |
 | `lock_on_interval` | `1` | Number of real transitions between lock-on checks. |
+| `hold_actions` | none | Names of actions whose inputs stay down while the policy repeats them. See below. |
 | `reward` | boss default | A `dsle.RewardConfig` override. |
 | `render_mode` | `None` | Set to `rgb_array` to enable `render()`. |
 
 `config_dir`, `asset_dir`, `instance_config`, `backend`, and `backend_factory`
 exist for local development and testing. Managed and external RPC modes reject
 host paths because those paths are not automatically mounted into the runtime.
+
+By default every action's keys and mouse button are released when its step
+ends, so a guard (`right_click`) drops for the time between two steps. A hit
+that arrives in that gap is not blocked. `hold_actions` takes a list of action
+names, for example `["right_click"]`. While the policy repeats a named action
+the inputs stay down across steps. They are released when the policy picks any
+other action, when a lock-on repair runs, and when the episode ends. The option
+is per action because holding does not suit every input: a held roll key
+sprints, and a held attack button does not swing again. The published results
+use the default.
 
 External RPC construction also accepts `connect_timeout` and `request_timeout`
 as environment options. Both are finite positive seconds.
@@ -309,6 +320,9 @@ Change difficulty between episodes without rebuilding the environment:
 ```python
 observation, info = env.reset(options={"difficulty": "boosted"})
 ```
+
+`hold_actions` can change the same way: `env.reset(options={"hold_actions":
+["right_click"]})`, or `None` to turn it off.
 
 No other reset option is currently accepted. Gymnasium seeds affect action
 space sampling and agent-side randomness; they cannot seed the external game's

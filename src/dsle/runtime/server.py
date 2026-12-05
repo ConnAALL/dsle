@@ -78,6 +78,7 @@ _ENVIRONMENT_KWARGS = {
     "max_steps",
     "auto_lock_on",
     "lock_on_interval",
+    "hold_actions",
     "reward",
     "render_mode",
     "verbose",

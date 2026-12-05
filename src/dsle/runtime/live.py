@@ -208,6 +208,7 @@ class LiveGameBackend(GameBackend):
 
         with self._lock:
             self._require_open()
+            self.release_held()
             self._episode_ready = False
             self._boss = boss
             self._save_state = str(save_state)
@@ -261,14 +262,22 @@ class LiveGameBackend(GameBackend):
                     f"Could not prepare {boss.boss_id!r} on {self.instance.name}: {exc}"
                 ) from exc
 
-    def perform(self, action: ActionSpec, hold_s: float) -> None:
+    def perform(self, action: ActionSpec, hold_s: float, *, keep: bool = False) -> None:
         """Focus the configured Wine desktop and inject one policy action."""
 
         with self._lock:
             self._require_open()
             if not self._episode_ready:
                 raise RuntimeCommunicationError("No boss episode is ready; call reset() first")
-            self._focus().perform(action, hold_s)
+            self._focus().perform(action, hold_s, keep=keep)
+
+    def release_held(self) -> None:
+        """Release inputs left down by a kept action."""
+
+        with self._lock:
+            controller = getattr(self, "_input", None)
+            if controller is not None:
+                controller.release_held()
 
     @staticmethod
     def _invalid_diagnostics(player: PlayerMemory, boss: BossMemory) -> dict[str, str]:
@@ -405,6 +414,7 @@ class LiveGameBackend(GameBackend):
         with self._lock:
             self._require_open()
             try:
+                self.release_held()
                 self._executor.execute(
                     boss.cleanup,
                     OperationContext(
@@ -424,6 +434,7 @@ class LiveGameBackend(GameBackend):
 
         with self._lock:
             self._require_open()
+            self.release_held()
             self._memory.attach()
             self.ensure_menu(timeout_s=timeout_s, threshold=threshold)
             self._episode_ready = False

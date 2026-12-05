@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Literal
@@ -43,6 +43,21 @@ def _integer_option(value: object, name: str, *, minimum: int) -> int:
     return selected
 
 
+def _hold_actions_option(value: object) -> frozenset[str]:
+    if value is None:
+        return frozenset()
+    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise ValueError("hold_actions must be a collection of action names or None")
+    names = tuple(value)
+    known = {spec.name for spec in ACTION_SPECS}
+    unknown = sorted(
+        {repr(name) for name in names if not isinstance(name, str) or name not in known}
+    )
+    if unknown:
+        raise ValueError(f"Unknown hold_actions name(s): {', '.join(unknown)}")
+    return frozenset(names)
+
+
 def _default_backend_factory(
     instance: str,
     asset_dir: Path | None,
@@ -74,6 +89,10 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
     Agent-side seeds control Gymnasium sampling only. The external game process
     has unseeded internal AI and animation randomness, so equal seeds and action
     sequences do not make trajectories deterministic.
+
+    Every action's inputs are released at the end of its step. ``hold_actions``
+    names actions whose inputs stay down while the policy repeats them, so a
+    repeated ``right_click`` is one unbroken guard. It is empty by default.
     """
 
     def __init__(
@@ -88,6 +107,7 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
         max_steps: int | None = None,
         auto_lock_on: bool | None = None,
         lock_on_interval: int | None = None,
+        hold_actions: Iterable[str] | None = None,
         reward: RewardConfig | None = None,
         render_mode: Literal["rgb_array"] | None = None,
         config_dir: str | Path | None = None,
@@ -142,6 +162,7 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
             if lock_on_interval is None
             else _integer_option(lock_on_interval, "lock_on_interval", minimum=1)
         )
+        self.hold_actions = _hold_actions_option(hold_actions)
         self.reward_config = self.boss.reward if reward is None else reward
         self.frame_height = repository.defaults.frame_height
         self.frame_width = repository.defaults.frame_width
@@ -152,7 +173,8 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
             raise ValueError("render_mode must be None or 'rgb_array'")
         self.boss.save_state(self.difficulty)  # validate before allocating a backend
 
-        self.action_space: spaces.Discrete = spaces.Discrete(len(ACTION_SPECS))
+        # gymnasium 1.4 types Discrete as a space of numpy integers; actions here are plain ints.
+        self.action_space: spaces.Discrete = spaces.Discrete(len(ACTION_SPECS))  # type: ignore[assignment]
         if obs_mode == "grayscale":
             self.observation_space = spaces.Box(
                 0, 255, (1, self.frame_height, self.frame_width), np.uint8
@@ -190,6 +212,7 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
         self._victory_streak = 0
         self._episode_active = False
         self._episode_start = 0.0
+        self._input_kept = False
         self._closed = False
         self._lifecycle.ready(
             f"Environment configured: boss={self.boss.boss_id}, "
@@ -299,6 +322,11 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
             "elapsed_seconds": max(0.0, time.monotonic() - self._episode_start),
         }
 
+    def _release_kept(self) -> None:
+        if self._input_kept:
+            self._input_kept = False
+            self._backend.release_held()
+
     def reset(
         self,
         *,
@@ -311,16 +339,22 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
         if options is not None and not isinstance(options, Mapping):
             raise ValueError("reset options must be a mapping or None")
         selected_options = dict(options or {})
-        unknown_options = sorted(set(selected_options) - {"difficulty"})
+        unknown_options = sorted(set(selected_options) - {"difficulty", "hold_actions"})
         if unknown_options:
             raise ValueError(f"Unknown reset option(s): {', '.join(unknown_options)}")
         difficulty = selected_options.get("difficulty", self.difficulty)
         if not isinstance(difficulty, str) or not difficulty.strip():
             raise ValueError("reset difficulty must be a non-empty string")
         difficulty = difficulty.strip()
+        hold_actions = (
+            _hold_actions_option(selected_options["hold_actions"])
+            if "hold_actions" in selected_options
+            else self.hold_actions
+        )
         save_state = self.boss.save_state(difficulty)
         self._lifecycle.start(f"Loading {self.boss.boss_id} ({difficulty}) on {self.instance}")
         try:
+            self._release_kept()
             runtime = self._backend.reset(self.boss, save_state)
             self._validate_initial_state(runtime.state)
             # The ground-truth runner enters every encounter locked on.  Only
@@ -341,6 +375,7 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
             ) from exc
 
         self.difficulty = difficulty
+        self.hold_actions = hold_actions
         self._last_runtime_observation = runtime
         self._last_observation = observation
         self._step_count = 0
@@ -412,7 +447,11 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
                     and previous.state.locked_on is False
                 ):
                     self._backend.perform(LOCK_ON, self.action_ms / 1000.0)
-                self._backend.perform(selected_action, self.action_ms / 1000.0)
+                if selected_action.name in self.hold_actions:
+                    self._input_kept = True
+                    self._backend.perform(selected_action, self.action_ms / 1000.0, keep=True)
+                else:
+                    self._backend.perform(selected_action, self.action_ms / 1000.0)
                 self._step_count += 1
                 candidate = self._backend.observe(self.boss)
                 # Treat observation conversion as part of runtime I/O. A bad
@@ -495,7 +534,10 @@ class DarkSoulsEnv(gym.Env[np.ndarray, int]):
                 steps=self._step_count,
             )
             try:
-                self._backend.finish(self.boss, outcome)
+                try:
+                    self._release_kept()
+                finally:
+                    self._backend.finish(self.boss, outcome)
             except Exception as exc:  # cleanup must not invalidate a completed transition
                 info["cleanup_error"] = f"{type(exc).__name__}: {exc}"
             self._lifecycle.done(

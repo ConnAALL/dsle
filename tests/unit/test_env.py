@@ -398,6 +398,47 @@ def test_automatic_lock_on_is_not_a_policy_action() -> None:
     assert backend.actions[0] == (LOCK_ON, 0.1)
 
 
+def test_every_action_is_released_at_the_end_of_its_step_by_default() -> None:
+    backend = ScriptedBackend()
+    env = make_env(backend)
+    env.reset()
+    env.step(Action.RIGHT_CLICK)
+    env.step(Action.RIGHT_CLICK)
+    assert env.hold_actions == frozenset()
+    assert backend.kept == [False, False]
+    assert backend.releases == 0
+
+
+def test_hold_actions_keep_only_the_named_actions_and_release_at_episode_end() -> None:
+    dead = state(player_hp=0, player_dead=True)
+    backend = ScriptedBackend([state(), state(), dead])
+    env = make_env(backend, hold_actions=["right_click"])
+    env.reset()
+    env.step(Action.RIGHT_CLICK)
+    env.step(Action.MOVE_FORWARD)
+    _, _, terminated, _, info = env.step(Action.RIGHT_CLICK)
+    assert terminated
+    assert backend.kept == [True, False, True]
+    assert backend.releases == 1
+    assert "cleanup_error" not in info
+    assert len(backend.outcomes) == 1
+
+
+def test_reset_option_sets_and_clears_hold_actions() -> None:
+    backend = ScriptedBackend()
+    env = make_env(backend)
+    env.reset(options={"hold_actions": ["right_click"]})
+    assert env.hold_actions == frozenset({"right_click"})
+    env.step(Action.RIGHT_CLICK)
+    env.reset()
+    assert env.hold_actions == frozenset({"right_click"})
+    assert backend.releases == 1  # the abandoned episode's guard is let go before the reload
+    env.reset(options={"hold_actions": None})
+    env.step(Action.RIGHT_CLICK)
+    assert backend.kept == [True, False]
+    assert backend.releases == 1
+
+
 def test_invalid_lock_on_sensor_never_causes_speculative_input() -> None:
     unknown_lock = state(locked_on=None)
     backend = ScriptedBackend([unknown_lock] * 3, initial=unknown_lock)
@@ -466,6 +507,10 @@ def test_verified_boss_death_wins_a_simultaneous_trade() -> None:
         {"max_steps": True},
         {"lock_on_interval": 0},
         {"lock_on_interval": 1.5},
+        {"hold_actions": "right_click"},
+        {"hold_actions": ["jump"]},
+        {"hold_actions": [13]},
+        {"hold_actions": 13},
         {"action_ms": False},
         {"auto_lock_on": "false"},
         {"instance": ""},
@@ -511,6 +556,8 @@ def test_reset_supports_difficulty_option_and_rejects_after_close() -> None:
         {"difficulty": 1},
         {"difficulty": ""},
         {"unknown": True},
+        {"hold_actions": ["jump"]},
+        {"hold_actions": "right_click"},
         [("difficulty", "standard")],
     ],
 )
